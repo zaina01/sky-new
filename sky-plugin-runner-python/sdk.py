@@ -54,8 +54,13 @@ class Context:
         try:
             response = getattr(self._host, method)(message, metadata=self._metadata, timeout=remaining)
         except grpc.RpcError as error:
+            self.log.warning("Platform RPC %s failed (gRPC %s)", method, error.code().name)
             raise PluginError(f"{error.code().name}: {error.details()}") from error
         if hasattr(response, "success") and not response.success:
+            # The host uses a negative response for an absent optional data record.
+            if method == "GetData" and response.message == "Data not found" and not response.data_json:
+                return response
+            self.log.warning("Platform RPC %s rejected (PLATFORM_ERROR)", method)
             raise PluginError(getattr(response, "error_message", "") or response.message or "Platform request rejected")
         return response
 

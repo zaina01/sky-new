@@ -2,6 +2,7 @@ package com.sky.job.plugin.storage;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sky.job.system.DynamicPluginStorageSettings;
+import com.sky.job.system.SystemSettingDefinitions;
 import org.springframework.stereotype.Component;
 
 import java.nio.charset.StandardCharsets;
@@ -51,15 +52,15 @@ public class PluginPayloadValidator {
     }
 
     public String normalizeConfigJson(String json) {
-        return normalizeJson(json, properties.maxConfigJsonBytes());
+        return normalizeJson(json, properties.maxConfigJsonBytes(), SystemSettingDefinitions.PLUGIN_STORAGE_MAX_CONFIG_JSON_BYTES);
     }
 
     public String normalizeAccountJson(String json) {
-        return normalizeJson(json, properties.maxAccountJsonBytes());
+        return normalizeJson(json, properties.maxAccountJsonBytes(), SystemSettingDefinitions.PLUGIN_STORAGE_MAX_ACCOUNT_JSON_BYTES);
     }
 
     public String normalizeDataJson(String json) {
-        return normalizeJson(json, properties.maxDataJsonBytes());
+        return normalizeJson(json, properties.maxDataJsonBytes(), SystemSettingDefinitions.PLUGIN_STORAGE_MAX_DATA_JSON_BYTES);
     }
 
     public String sanitizeLogMessage(String message) {
@@ -71,25 +72,24 @@ public class PluginPayloadValidator {
         return new String(bytes, 0, properties.maxLogMessageBytes(), StandardCharsets.UTF_8) + "...[truncated]";
     }
 
-    private void validateJson(String json, int maxBytes) {
-        normalizeJson(json, maxBytes);
-    }
-
-    private String normalizeJson(String json, int maxBytes) {
+    private String normalizeJson(String json, int maxBytes, String limitSetting) {
         String value = json == null || json.isBlank() ? "{}" : json;
-        if (value.getBytes(StandardCharsets.UTF_8).length > maxBytes) {
-            throw new IllegalArgumentException("JSON payload is too large");
-        }
+        validateSize(value, maxBytes, limitSetting);
         try {
             String normalized = objectMapper.writeValueAsString(objectMapper.readTree(value));
-            if (normalized.getBytes(StandardCharsets.UTF_8).length > maxBytes) {
-                throw new IllegalArgumentException("JSON payload is too large");
-            }
+            validateSize(normalized, maxBytes, limitSetting);
             return normalized;
         } catch (IllegalArgumentException exception) {
             throw exception;
         } catch (Exception exception) {
             throw new IllegalArgumentException("Invalid JSON payload", exception);
+        }
+    }
+
+    private void validateSize(String json, int maxBytes, String limitSetting) {
+        int actualBytes = json.getBytes(StandardCharsets.UTF_8).length;
+        if (actualBytes > maxBytes) {
+            throw new PluginPayloadTooLargeException(actualBytes, maxBytes, limitSetting);
         }
     }
 }

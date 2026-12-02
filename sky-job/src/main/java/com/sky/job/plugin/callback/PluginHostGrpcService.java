@@ -2,6 +2,7 @@ package com.sky.job.plugin.callback;
 
 import com.sky.job.plugin.security.PluginRuntimePrincipal;
 import com.sky.job.plugin.security.PluginSecurityContexts;
+import com.sky.job.plugin.storage.PluginPayloadTooLargeException;
 import com.sky.plugin.protocol.AccountRequest;
 import com.sky.plugin.protocol.AccountResponse;
 import com.sky.plugin.protocol.Ack;
@@ -18,7 +19,11 @@ import com.sky.plugin.protocol.PluginHostServiceGrpc;
 import com.sky.plugin.protocol.PluginLogEvent;
 import com.sky.plugin.protocol.PluginServiceCallRequest;
 import com.sky.plugin.protocol.PluginServiceCallResponse;
+import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
 import io.grpc.stub.StreamObserver;
+
+import java.util.function.Supplier;
 
 public class PluginHostGrpcService extends PluginHostServiceGrpc.PluginHostServiceImplBase {
     private final PluginCallbackService callbackService;
@@ -63,8 +68,8 @@ public class PluginHostGrpcService extends PluginHostServiceGrpc.PluginHostServi
 
     @Override
     public void updateConfig(ConfigRequest request, StreamObserver<ConfigResponse> responseObserver) {
-        responseObserver.onNext(callbackService.updateConfig(PluginSecurityContexts.currentPrincipal(), request));
-        responseObserver.onCompleted();
+        respondToJsonWrite(responseObserver,
+                () -> callbackService.updateConfig(PluginSecurityContexts.currentPrincipal(), request));
     }
 
     @Override
@@ -81,8 +86,8 @@ public class PluginHostGrpcService extends PluginHostServiceGrpc.PluginHostServi
 
     @Override
     public void updateAccount(AccountRequest request, StreamObserver<AccountResponse> responseObserver) {
-        responseObserver.onNext(callbackService.updateAccount(PluginSecurityContexts.currentPrincipal(), request));
-        responseObserver.onCompleted();
+        respondToJsonWrite(responseObserver,
+                () -> callbackService.updateAccount(PluginSecurityContexts.currentPrincipal(), request));
     }
 
     @Override
@@ -93,8 +98,8 @@ public class PluginHostGrpcService extends PluginHostServiceGrpc.PluginHostServi
 
     @Override
     public void putData(PluginDataRequest request, StreamObserver<PluginDataResponse> responseObserver) {
-        responseObserver.onNext(callbackService.putData(PluginSecurityContexts.currentPrincipal(), request));
-        responseObserver.onCompleted();
+        respondToJsonWrite(responseObserver,
+                () -> callbackService.putData(PluginSecurityContexts.currentPrincipal(), request));
     }
 
     @Override
@@ -124,6 +129,24 @@ public class PluginHostGrpcService extends PluginHostServiceGrpc.PluginHostServi
     @Override
     public void callPluginService(PluginServiceCallRequest request, StreamObserver<PluginServiceCallResponse> responseObserver) {
         responseObserver.onNext(callbackService.callPluginService(PluginSecurityContexts.currentPrincipal(), request));
+        responseObserver.onCompleted();
+    }
+
+    private <T> void respondToJsonWrite(StreamObserver<T> responseObserver, Supplier<T> action) {
+        T response;
+        try {
+            response = action.get();
+        } catch (PluginPayloadTooLargeException exception) {
+            responseObserver.onError(Status.RESOURCE_EXHAUSTED.withDescription(exception.getMessage()).asRuntimeException());
+            return;
+        } catch (IllegalArgumentException exception) {
+            responseObserver.onError(Status.INVALID_ARGUMENT.withDescription(exception.getMessage()).asRuntimeException());
+            return;
+        } catch (StatusRuntimeException exception) {
+            responseObserver.onError(exception);
+            return;
+        }
+        responseObserver.onNext(response);
         responseObserver.onCompleted();
     }
 }

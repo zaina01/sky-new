@@ -45,6 +45,12 @@ class Host(services.PluginHostServiceServicer):
         return pb.AccountResponse(success=True)
     def GetData(self, request, context):
         self.check(context)
+        if request.key == 'missing':
+            return pb.PluginDataResponse(success=False, message='Data not found')
+        if request.key == 'denied':
+            context.abort(grpc.StatusCode.PERMISSION_DENIED, 'Data access denied')
+        if request.key == 'rejected':
+            return pb.PluginDataResponse(success=False, message='Data read rejected')
         return pb.PluginDataResponse(success=True, data_json='{"value":2}')
     def PutData(self, request, context):
         self.check(context); self.calls.append(("data", json.loads(request.data_json)))
@@ -122,7 +128,15 @@ class RunnerTest(unittest.TestCase):
                 except grpc.FutureTimeoutError:
                     self.fail((work/'runner.log').read_text(encoding='utf-8',errors='replace'))
                 finally:
-                    channel.close(); process.terminate()
+                    channel.close()
+                    if os.name == 'nt' and process.poll() is None:
+                        # A Windows venv launcher may have a child holding runner.log open.
+                        # Reap the complete test process tree before removing its directory.
+                        subprocess.run([str(Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'System32/taskkill.exe'),
+                            '/PID', str(process.pid), '/T', '/F'], stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5,
+                            creationflags=subprocess.CREATE_NO_WINDOW)
+                    if process.poll() is None: process.terminate()
                     try: process.wait(timeout=5)
                     except subprocess.TimeoutExpired: process.kill();process.wait(timeout=5)
 
@@ -146,6 +160,40 @@ class RunnerTest(unittest.TestCase):
                 self.assertEqual(error.exception.code(),grpc.StatusCode.PERMISSION_DENIED)
                 with self.assertRaises(grpc.RpcError) as error: stub.CallService(pb.PluginServiceRunRequest(),metadata=META,timeout=2)
                 self.assertEqual(error.exception.code(),grpc.StatusCode.UNIMPLEMENTED)
+
+    def test_optional_data_and_read_failures(self):
+        cases = [
+            ('node', '''export async function run(c) {
+                if (await c.data.get('draw-journal', 'missing') !== null) throw Error('missing data');
+                if ((await c.data.get('draw-journal', 'existing')).value !== 2) throw Error('existing data');
+                for (const key of ['denied', 'rejected']) {
+                    let failed = false;
+                    try { await c.data.get('draw-journal', key); } catch { failed = true; }
+                    if (!failed) throw Error('read failure swallowed');
+                }
+                return c.success();
+            }'''),
+            ('python', '''def run(c):
+                assert c.data.get('draw-journal', 'missing') is None
+                assert c.data.get('draw-journal', 'existing') == {'value': 2}
+                for key in ['denied', 'rejected']:
+                    try:
+                        c.data.get('draw-journal', key)
+                    except Exception:
+                        pass
+                    else:
+                        raise AssertionError('read failure swallowed')
+                return c.success()
+            '''),
+        ]
+        for engine, code in cases:
+            with self.subTest(engine=engine), self.runner(engine, code) as (stub, work, _):
+                result = self.run_task(stub)
+                self.assertEqual(result.status, pb.TASK_RUN_STATUS_SUCCESS, result.error_message)
+                log = (work / 'runner.log').read_text(encoding='utf-8')
+                self.assertIn('Platform RPC', log)
+                self.assertIn('PLATFORM_ERROR', log)
+                self.assertNotIn('Data access denied', log)
 
     def test_failures_and_invalid_results(self):
         for engine,cases in [('node',['export function run(c) { return c.failure("business"); }','export function run() { return {}; }','export function run() { throw Error("broken"); }']),

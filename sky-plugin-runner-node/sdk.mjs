@@ -29,8 +29,16 @@ export function createContext(request, env, client, deadline, signal) {
     if (signal.aborted) return reject(new PluginError('Task cancelled', 'CANCELLED'));
     const call = client[method]({ ...params, ...identity }, metadata, { deadline }, (error, response) => {
       signal.removeEventListener('abort', cancel);
-      if (error) return reject(new PluginError(error.details || error.message, `GRPC_${error.code}`));
-      if (response.success === false) return reject(new PluginError(response.errorMessage || response.message || 'Platform request rejected', response.errorType || 'PLATFORM_ERROR'));
+      if (error) {
+        console.warn(`Platform RPC ${method} failed (gRPC ${error.code})`);
+        return reject(new PluginError(error.details || error.message, `GRPC_${error.code}`));
+      }
+      // The host uses a negative response for an absent optional data record.
+      const missingData = method === 'getData' && response.message === 'Data not found' && !response.dataJson;
+      if (response.success === false && !missingData) {
+        console.warn(`Platform RPC ${method} rejected (PLATFORM_ERROR)`);
+        return reject(new PluginError(response.errorMessage || response.message || 'Platform request rejected', response.errorType || 'PLATFORM_ERROR'));
+      }
       resolve(response);
     });
     const cancel = () => call.cancel();

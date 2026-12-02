@@ -41,11 +41,16 @@ public class PluginDependencyManagementService {
 
     public List<PluginDependencyResponse> list(String pluginId) {
         PluginDefinition definition = definition(pluginId);
+        // Older detail pages request Maven dependencies for every plugin engine.
+        // Script packages use the shared language environment and have no Maven dependencies.
+        if (!"java".equals(definition.runtimeEngine())) {
+            return List.of();
+        }
         return parseStoredDependencies(definition.dependencyJarsJson());
     }
 
     public PluginDependencyInstallResponse install(String pluginId, PluginDependencyInstallRequest request, String actor) {
-        PluginDefinition definition = definition(pluginId);
+        PluginDefinition definition = javaDefinition(pluginId);
         String mode = mode(request == null ? null : request.mode());
         List<PluginDependencyDeclaration> declarations = declarationParser.parseCoordinates(request == null ? null : request.dependencies());
         List<ResolvedPluginDependency> resolved = dependencyResolver.resolve(declarations);
@@ -56,7 +61,7 @@ public class PluginDependencyManagementService {
     }
 
     public PluginDependencyInstallResponse reinstall(String pluginId, String actor) {
-        PluginDefinition definition = definition(pluginId);
+        PluginDefinition definition = javaDefinition(pluginId);
         List<PluginDependencyDeclaration> declarations = declarationParser.parse(Path.of(definition.artifactPath()));
         List<ResolvedPluginDependency> resolved = dependencyResolver.resolve(declarations);
         registry.updateDependencies(pluginId, resolved);
@@ -65,7 +70,7 @@ public class PluginDependencyManagementService {
     }
 
     public PluginDependencyInstallResponse uninstall(String pluginId, PluginDependencyUninstallRequest request, String actor) {
-        PluginDefinition definition = definition(pluginId);
+        PluginDefinition definition = javaDefinition(pluginId);
         List<PluginDependencyDeclaration> declarations = declarationParser.parseCoordinates(request == null ? null : request.dependencies());
         List<ResolvedPluginDependency> existing = parseResolvedDependencies(definition.dependencyJarsJson());
         List<ResolvedPluginDependency> stored = existing.stream()
@@ -77,7 +82,11 @@ public class PluginDependencyManagementService {
     }
 
     private PluginDefinition definition(String pluginId) {
-        PluginDefinition definition = registry.find(pluginId).orElseThrow(() -> new IllegalArgumentException("Plugin definition not found"));
+        return registry.find(pluginId).orElseThrow(() -> new IllegalArgumentException("Plugin definition not found"));
+    }
+
+    private PluginDefinition javaDefinition(String pluginId) {
+        PluginDefinition definition = definition(pluginId);
         if (!"java".equals(definition.runtimeEngine())) throw new IllegalArgumentException("Use script environment dependencies for this plugin");
         return definition;
     }
